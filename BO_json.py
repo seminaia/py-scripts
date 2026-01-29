@@ -232,12 +232,14 @@ def generate_json(material_data):
             "custom_POTCAR_path": None
         },
         "general_flags": {
-            "encut": 520,
+            "encut": 680,
             "sigma": 0.05,
             "ediff": 1e-06,
             "prec": "N",
             "algo": "D",
             "saxis": [0, 0, 1],
+            "metagga": True,
+            "lasph": True,
             "nbands": 320,
             "kpar": 8,
             "ncore": 16,
@@ -250,15 +252,17 @@ def generate_json(material_data):
         "scf": {
             "icharg": 2,
             "istart": 0,
-            "xc": "pbe"
+            "xc": "r2scan"
         },
         "band": {
             "icharg": 11,
             "lcharg": False,
             "lwave": False
         },
-        "pbe": {
-            "xc": "pbe",
+        "r2scan": {
+            "metagga": True,
+            "lasph": True,
+            "xc": "r2scan",
             "ldau": True,
             "ldau_luj": ldau_luj
         },
@@ -274,12 +278,11 @@ def generate_json(material_data):
     }
     return json_data
 
-# Example usage
 if __name__ == "__main__":
     try:
         # Paths to the POSCAR and INCAR files
-        poscar_path = "Bulk_HSE/CONTCAR"
-        incar_path = "Bulk_HSE/INCAR"
+        poscar_path = "CONTCAR"
+        incar_path = "Nd2NiO4_bulk/Bulk_HSE/INCAR"
         # Parse the INCAR file to get magnetic moments
         magmom_list = magmom_incar(incar_path)
         logging.info("INCAR file parsed successfully.")

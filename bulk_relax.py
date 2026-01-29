@@ -1,10 +1,11 @@
 import os
 from monty.serialization import loadfn
 from pymatgen.io.vasp.inputs import Poscar
-from pymatgen.io.vasp.sets import MPStaticSet, MPRelaxSet
+from pymatgen.io.vasp.sets import MPScanStaticSet, MPScanRelaxSet,MPRelaxSet,MPStaticSet
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 from pymatgen.core.structure import Structure
 from mp_api.client import MPRester
+
 from collections import OrderedDict
 import logging
 
@@ -42,62 +43,73 @@ def assign_magnetic_moments(structure: Structure, element_properties: dict, afm_
             moment = 0.0
         magmom_list.append(moment)
     return magmom_list
-
-def fetch_structure_from_materials_project(material_id: str, target_space_group: str = None) -> Structure:
+def fetch_structure_from_materials_project(material_id: str, api_key: str, target_space_group: str = None, formula: str = None) -> Structure:
     """
-    Fetch structure from Materials Project and filter by target space group.
-
+    Fetch structure from Materials Project using summary.search method.
+    
     Args:
         material_id (str): The Materials Project ID of the material.
-        target_space_group (str, optional): The target space group (e.g., "I4/mmm").
-            If provided, the function will return the structure only if it matches this space group.
-
+        api_key (str): Your MP API key.
+        target_space_group (str, optional): Filter by space group.
+        formula (str, optional): Filter by chemical formula.
+        
     Returns:
         Structure: The fetched structure.
-
-    Raises:
-        ValueError: If no entries are found for the material ID or if the structure does not match the target space group.
     """
     try:
-        with MPRester() as mpr:
-            # Fetch entries from Materials Project
-            entries = mpr.get_entries([material_id], inc_structure=True)
-            if not entries:
+        with MPRester(api_key) as mpr:
+            # Build search query
+            search_params = {"material_ids": [material_id]}
+            
+            if target_space_group:
+                search_params["spacegroup_symbol"] = target_space_group
+            if formula:
+                search_params["formula"] = formula
+            
+            # Fetch document - summary.search returns a list of documents
+            docs = mpr.summary.search(**search_params)
+            
+            if not docs:
                 raise ValueError(f"No entries found for material ID: {material_id}")
             
-            # Get the first entry
-            entry = entries[0]
-            structure = entry.structure
+            # Get first document
+            doc = docs[0]
             
-            # Check space group if target_space_group is provided
-            if target_space_group:
-                analyzer = SpacegroupAnalyzer(structure)
-                space_group = analyzer.get_space_group_symbol()
-                
-                if space_group != target_space_group:
-                    raise ValueError(
-                        f"Structure space group ({space_group}) does not match target space group ({target_space_group})."
-                    )
-                logging.info(f"Fetched structure for {material_id} with space group {space_group}.")
+            # Extract structure from document
+            # The structure attribute might be a dict or Structure object
+            structure_data = doc.structure
+            
+            # Convert to Structure object if needed
+            if isinstance(structure_data, dict):
+                structure = Structure.from_dict(structure_data)
+            elif hasattr(structure_data, 'lattice'):
+                structure = structure_data
             else:
-                logging.info(f"Fetched structure for {material_id} successfully.")
+                # Try to handle as list or other format
+                logging.warning(f"Unexpected structure data type: {type(structure_data)}")
+                structure = Structure.from_dict(structure_data)
+            
+            logging.info(f"Successfully fetched structure for {material_id}")
+            logging.info(f"Formula: {structure.formula}")
+            logging.info(f"Number of sites: {len(structure)}")
             
             return structure
+            
     except Exception as e:
         logging.error(f"Failed to fetch structure for {material_id}: {e}")
         raise
-
+    
 def generate_vasp_input_files(structure: Structure, material_id: str, relax_dir: str, static_dir: str):
     """Generate VASP input files for relaxation, static, and HSE calculations."""
     element_properties = {
         'La': {'charge': +3, 'magmom': 0.6, 'LDAUL': -1, 'LDAUU': 0.0, 'LDAUJ': 0.0},
-        'Ni': {'charge': +2, 'magmom': 2.0, 'LDAUL': 2, 'LDAUU': 6.2, 'LDAUJ': 0.0},
+        'Ni': {'charge': +2, 'magmom': 2.0, 'LDAUL': 2, 'LDAUU': 8.0, 'LDAUJ': 0.0},
         'O': {'charge': -2, 'magmom': 0.6, 'LDAUL': -1, 'LDAUU': 0.0, 'LDAUJ': 0.0},
     }
-    AFM_species = {'Nd', 'Ni'}
+    AFM_species = {'Nd', 'Pb'}
       
     POTCAR_OVERRIDES = {
-        "Nd": "Nd",
+        "La": "La",
         "Ni": "Ni_pv",
         "O": "O"
     }
@@ -107,14 +119,13 @@ def generate_vasp_input_files(structure: Structure, material_id: str, relax_dir:
         "ALGO": "Normal",
         "ISIF" : 3,
         "ISMEAR": 0,
-        "KPAR" : 10,
+        "KPAR" : 6,
         "LASPH": True,
+        "LCHARG": True,
         "LMAXMIX": 6,
         "LORBIT": 11,
         "LVHAR": True,
-        "LWAVE": True,
-        "POTIM": 0.1,
-        "PREC": "Accurate",
+        "LWAVE": False,
         "PRECFOCK": "Fast",
         "NUPDOWN": 0,
         "SIGMA": 0.05,
@@ -125,11 +136,11 @@ def generate_vasp_input_files(structure: Structure, material_id: str, relax_dir:
     relax_incar_settings.update({
         "IBRION": 2,
         "EDIFF": 1E-7,
-        "LDAU": True,
-        "LDAUTYPE": 2,
-        "LDAUU": {el: element_properties[el]["LDAUU"] for el in extract_elements(structure)},
-        "LDAUL": {el: element_properties[el]["LDAUL"] for el in extract_elements(structure)},
-        "LDAUJ": {el: element_properties[el]["LDAUJ"] for el in extract_elements(structure)},
+        "LDAU": False,
+        #"LDAUTYPE": 2,
+        #"LDAUU": {el: element_properties[el]["LDAUU"] for el in extract_elements(structure)},
+        #"LDAUL": {el: element_properties[el]["LDAUL"] for el in extract_elements(structure)},
+        #"LDAUJ": {el: element_properties[el]["LDAUJ"] for el in extract_elements(structure)},
     })
     
     # Static-specific INCAR settings
@@ -139,6 +150,7 @@ def generate_vasp_input_files(structure: Structure, material_id: str, relax_dir:
         "IBRION": -1,
         "ICHARG": 2,
         "ISIF": 2,
+        "ISMEAR" : -5,
         "LDAU": True,
         "LDAUTYPE": 2,
         "LDAUU": {el: element_properties[el]["LDAUU"] for el in extract_elements(structure)},
@@ -153,17 +165,18 @@ def generate_vasp_input_files(structure: Structure, material_id: str, relax_dir:
     bulk_charge = assign_charges(structure, element_properties)
     structure.add_site_property("magmom", bulk_magmom)
     structure.add_site_property("charge",bulk_charge)
-    
+    #structure.make_supercell([[2, 0, 0], [0, 2, 0], [0, 0, 2]])  # Example supercell matrix
     # Ensure output directories exist
     os.makedirs(relax_dir, exist_ok=True)
     os.makedirs(static_dir, exist_ok=True)
     
     # Initialize sets and write input files
     relax_set = MPRelaxSet(structure, 
-                           user_incar_settings=relax_incar_settings,
-                           user_potcar_settings=POTCAR_OVERRIDES,
-                           user_potcar_functional='PBE',
-                           user_kpoints_settings={'reciprocal_density': 100})
+                        user_incar_settings=relax_incar_settings,
+                        user_potcar_settings=POTCAR_OVERRIDES,
+                        user_potcar_functional='PBE',
+                        user_kpoints_settings={'reciprocal_density': 100},
+                        international_monoclinic=False)
     relax_set.write_input(relax_dir)
     static_set = MPStaticSet(structure,
                              user_incar_settings=static_incar_settings,
@@ -178,26 +191,22 @@ def generate_vasp_input_files(structure: Structure, material_id: str, relax_dir:
 if __name__ == "__main__":
     material_id = 'mp-21326'
     material_name = 'La2NiO4'
-    target_space_group = "I4/mmm"
     main_dir = f"{material_name}_bulk"
-    relax_dir = "Bulk_relax"
-    static_dir = "Bulk_static"
-    
+    target_space_group = "I4/mmm"  
+    relax_dir = "prim_relax"
+    static_dir = "prim_static"
+    api_key ="n8aGzYQW2CXYIsrNvNzUeMsY37hJBtV0"
     # Fetch structure and generate VASP input files
     try:
                 # Load structure with fallback
-        try:
-            
-            structure = Structure.from_file(f"{material_name}_{target_space_group.replace('/', '_')}.cif")
-            print("Loaded structure from CIF")
-        except FileNotFoundError:
-            print("CIF not found, using Materials Project structure")
-            entries = fetch_structure_from_materials_project(material_id,target_space_group)
-            filtered_entries = [
-                e for e in entries 
-                if SpacegroupAnalyzer(e.structure).get_space_group_symbol() == target_space_group
-            ]
-            structure = filtered_entries[0].structure
+        structure = fetch_structure_from_materials_project(material_id,
+                                                           api_key,
+                                                           target_space_group=target_space_group,
+                                                           formula=material_name)
+        sg = SpacegroupAnalyzer(structure).get_space_group_symbol()
+        print(f"Fetched structure for {material_id} successfully.")
+        print(f"Cell: {structure}")
+        print(f"Structure space group: {sg}")
         Poscar(structure).write_file("prim_struc_POSCAR")
         # Create subdirectories inside main_dir
         relax_path = os.path.join(main_dir, relax_dir)
